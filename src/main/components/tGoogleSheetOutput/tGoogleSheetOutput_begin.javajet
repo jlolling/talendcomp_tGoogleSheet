@@ -26,15 +26,6 @@
 	if (maxAttempts == null || maxAttempts.trim().isEmpty()) {
 		maxAttempts = "3";
 	}
-	String timeout = ElementParameterParser.getValue(node, "__TIMEOUT_IN_SEC__");
-	String timeOffset = ElementParameterParser.getValue(node, "__TIME_OFFSET__");
-	String keepClient = ElementParameterParser.getValue(node, "__KEEP_CLIENT__");
-    boolean makeItThreadSave = "true".equals(ElementParameterParser.getValue(node, "__THREAD_SAVE__"));
-	String keepClientName = ElementParameterParser.getValue(node, "__KEEP_CLIENT_KEY__");
-	keepClientName = (keepClientName != null && keepClientName.isEmpty() == false ? keepClientName : "\"\"");
-	if (makeItThreadSave) {
-	    keepClientName = keepClientName + " + Thread.currentThread().getName()";
-	}
 	// Sheet
     boolean createNew = "true".equals(ElementParameterParser.getValue(node, "__CREATE_NEW_FILE__"));
     String fileId = ElementParameterParser.getValue(node, "__FILE_ID__");
@@ -78,19 +69,7 @@
 	}
 %>
     // start creating client
-<%	if ("true".equals(keepClient)) {
-		String email = null;
-		if (useServiceAccount) {
-			email = accountEmail;
-		} else {
-			email = userEmail;
-		} %>
-	de.jlo.talendcomp.google.sheet.GoogleSheetOutput <%=cid%> = (de.jlo.talendcomp.google.sheet.GoogleSheetOutput) de.jlo.talendcomp.google.sheet.GoogleSheet.getFromCache(<%=email%> + <%=keepClientName%> + "<%=cid%>" + jobName);
-	if (<%=cid%> == null) {
-		<%=cid%> = new de.jlo.talendcomp.google.sheet.GoogleSheetOutput();
-<%	} else { // if ("true".equals(keepClient)) %>
 	    de.jlo.talendcomp.google.sheet.GoogleSheetOutput <%=cid%> = new de.jlo.talendcomp.google.sheet.GoogleSheetOutput();
-<%	} // if ("true".equals(keepClient)) %>
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
@@ -106,12 +85,6 @@
 		<%=cid%>.setAccountEmail(<%=userEmail%>);
 		<%=cid%>.setClientSecretFile(<%=clientSecretFile%>);
 <%	} %> 
-<%	if (timeout != null && timeout.trim().isEmpty() == false) { %>
-		<%=cid%>.setTimeoutInSeconds(<%=timeout%>);
-<%	} %>
-<%	if (timeOffset != null && timeOffset.trim().isEmpty() == false) { %>
-		<%=cid%>.setTimeMillisOffsetToPast(<%=timeOffset%>);
-<%	} %>
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
@@ -128,16 +101,6 @@
 <%	} %>	
 		}
 		globalMap.put("<%=cid%>", <%=cid%>);
-<%	if ("true".equals(keepClient)) {
-		String email = null;
-		if (useServiceAccount) {
-			email = accountEmail;
-		} else {
-			email = userEmail;
-		} %>
-		de.jlo.talendcomp.google.sheet.GoogleSheet.putIntoCache(<%=email%> + <%=keepClientName%> + "<%=cid%>" + jobName, <%=cid%>);
-	}
-<%	} // if ("true".equals(keepClient)) %>
 	<%=cid%>.reset();
 	// start Sheet handling
 <%	if (createNew) { %>
