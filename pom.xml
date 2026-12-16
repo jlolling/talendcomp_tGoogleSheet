@@ -4,7 +4,7 @@
 
 	<groupId>de.jlo.talendcomp.google</groupId>
 	<artifactId>jlo-talendcomp-google-sheet</artifactId>
-	<version>6.1</version>
+	<version>6.2</version>
 	<packaging>jar</packaging>
 
 	<name>talendcomp_tGoogleSheet</name>
@@ -86,15 +86,23 @@
 			<version>2.17.1</version>
 			<scope>provided</scope>
 		</dependency>
+		<dependency>
+			<!-- runs the javajet templates in the tests (Test*Templates*,
+			Test*Generated) -->
+			<groupId>io.github.jlolling</groupId>
+			<artifactId>mock-talend-javajet</artifactId>
+			<version>1.0</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>
 		<plugins>
 			<plugin>
 				<artifactId>maven-compiler-plugin</artifactId>
+				<version>3.13.0</version>
 				<configuration>
-					<source>1.8</source>
-					<target>1.8</target>
+					<release>17</release>
 				</configuration>
 			</plugin>
 			<plugin>

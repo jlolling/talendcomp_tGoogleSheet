@@ -12,7 +12,7 @@ mvn clean install                      # test, assemble component(s), copy them 
 mvn test -Dtest=SomeTest#someMethod   # single test class or method
 ```
 
-Java 8; `cimt-talendcomp-maven-plugin` 5.0: the components are assembled in the phase `install`, `mvn package` only builds the jar. `custom_component_folder` is defined in `~/.m2/settings.xml`.
+Java 17 (`release` in the compiler plugin; needs Talend 8 or Talaxie); `cimt-talendcomp-maven-plugin` 5.0: the components are assembled in the phase `install`, `mvn package` only builds the jar. `custom_component_folder` is defined in `~/.m2/settings.xml`.
 These tests reference local paths, servers or credentials on the author's machine and will likely fail elsewhere: `TestGoogleSheetInput`, `TestGoogleSheetOutput`. Use `-DskipTests` when they are unavailable.
 
 ## Structure
