@@ -10,4 +10,5 @@
 
 [Help page for download and install](https://jan-lolling.de/)
 
-
+## Compatibility
+The components work with Talend Studio and with [Talaxie](https://talaxie.github.io/) ([talaxie.deilink.fr](https://talaxie.deilink.fr)), the open source alternative to Talend Studio.
