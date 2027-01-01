@@ -27,7 +27,7 @@ public class TestGoogleSheetOutput {
 			tGoogleSheetOutput_1.setUseApplicationClientID(true);
 			// setup client with client-Id for native applications
 			tGoogleSheetOutput_1.setAccountEmail("jan.lolling@gmail.com");
-			tGoogleSheetOutput_1.setClientSecretFile("/Users/jan/development/testdata/ga/config/client_secret_503880615382-dmkolgq6omnhaahpku34c1dclh4pnnkr.apps.googleusercontent.com.json");
+			tGoogleSheetOutput_1.setClientSecretFile("/Users/jlolling/development/testdata/ga/config/client_secret_sheet.json");
 			tGoogleSheetOutput_1.setTimeoutInSeconds(240);
 			// prevent token validation problems caused by time
 			// differences between own host and Google
