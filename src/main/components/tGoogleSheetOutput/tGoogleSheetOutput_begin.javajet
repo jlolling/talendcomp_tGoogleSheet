@@ -17,11 +17,12 @@
     String cid = node.getUniqueName();
     // Authentication
 	String applicationName = ElementParameterParser.getValue(node, "__APPLICATION_NAME__");
-	boolean useServiceAccount = "SERVICE_ACCOUNT".equals(ElementParameterParser.getValue(node, "__AUTHENTICATION_METHOD__"));
-	String accountEmail = ElementParameterParser.getValue(node, "__SERVICE_ACCOUNT_EMAIL__");
-	String keyFile = ElementParameterParser.getValue(node, "__KEY_FILE__");
 	String clientSecretFile = ElementParameterParser.getValue(node, "__CLIENT_SECRET_FILE__");
+	if (clientSecretFile == null || clientSecretFile.trim().isEmpty()) {
+		clientSecretFile = "null"; // fails at runtime with a clear message instead of a compile error
+	}
 	String userEmail = ElementParameterParser.getValue(node, "__USER_ACCOUNT_EMAIL__");
+	String timeout = ElementParameterParser.getValue(node, "__TIMEOUT_IN_SEC__");
 	String maxAttempts = ElementParameterParser.getValue(node, "__MAX_ATTEMPTS__");
 	if (maxAttempts == null || maxAttempts.trim().isEmpty()) {
 		maxAttempts = "3";
@@ -29,6 +30,9 @@
 	// Sheet
     boolean createNew = "true".equals(ElementParameterParser.getValue(node, "__CREATE_NEW_FILE__"));
     String fileId = ElementParameterParser.getValue(node, "__FILE_ID__");
+    if (fileId == null || fileId.trim().isEmpty()) {
+    	fileId = "null"; // fails at runtime with a clear message instead of a compile error
+    }
     String fileTitle = ElementParameterParser.getValue(node, "__FILE_TITLE__");
 	String sheetName = ElementParameterParser.getValue(node, "__SHEET_NAME__");
 	String startRowIndex = ElementParameterParser.getValue(node, "__START_ROW_INDEX__");
@@ -37,11 +41,13 @@
 	}
 	String startColumnIndex = ElementParameterParser.getValue(node, "__START_COLUMN_INDEX__");
 	if (startColumnIndex == null || startColumnIndex.trim().isEmpty()) {
-		startColumnIndex = "null";
+		startColumnIndex = "(String) null";
 	}
 	boolean dieOnError = "true".equals(ElementParameterParser.getValue(node, "__DIE_ON_ERROR__"));
-	boolean clearSheet = "true".equals(ElementParameterParser.getValue(node, "__CLEAR_SHEET_VALUES__"));
-	boolean appendRows = "true".equals(ElementParameterParser.getValue(node, "__APPEND_ROWS__")) && (clearSheet == false);
+	// WRITE_MODE is hidden with a new document (always empty): then it is written from the start row on
+	String writeMode = ElementParameterParser.getValue(node, "__WRITE_MODE__");
+	boolean clearSheet = "CLEAR_AND_WRITE".equals(writeMode) && (createNew == false);
+	boolean appendRows = "APPEND".equals(writeMode) && (createNew == false);
 	boolean addHeader = "true".equals(ElementParameterParser.getValue(node, "__ADD_HEADER_ROW__")) && (appendRows == false);
 	List<IMetadataColumn> listColumns = new ArrayList<IMetadataColumn>(); // dummy
 	List<IMetadataTable> metadatas = node.getMetadataList();
@@ -73,22 +79,18 @@
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
-        <%=cid%>.setUseServiceAccount(<%=useServiceAccount%>);
-<%	if (useServiceAccount) { %>
-        <%=cid%>.setUseApplicationClientID(false);
-        // setup credentials with service account
-		<%=cid%>.setAccountEmail(<%=accountEmail%>);
-		<%=cid%>.setKeyFile(<%=keyFile%>);
-<%	} else { %>
-        // setup with Client ID for native application
-        <%=cid%>.setUseApplicationClientID(true);
-		<%=cid%>.setAccountEmail(<%=userEmail%>);
-		<%=cid%>.setClientSecretFile(<%=clientSecretFile%>);
-<%	} %> 
+        // service account key or OAuth client (Desktop app), the kind is detected from the content of the file
+		<%=cid%>.setCredentialFile(<%=clientSecretFile%>);
+<%	if (userEmail != null && userEmail.trim().isEmpty() == false) { %>
+		<%=cid%>.setAccountEmail(<%=userEmail%>); // name of the stored OAuth token
+<%	} %>
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
 	<%=cid%>.setMaxRetriesInCaseOfErrors(<%=maxAttempts%>);
+<%	if (timeout != null && timeout.trim().isEmpty() == false) { %>
+	<%=cid%>.setTimeoutInSeconds(<%=timeout%>);
+<%	} %>
 		try {
 		    // initialize client with private key
 			<%=cid%>.initializeClient();
@@ -118,7 +120,9 @@
 <%	} else { %>
 	<%=cid%>.setSpreadsheetId(<%=fileId%>);
 <%	} %>
-	globalMap.put("<%=cid%>_FILE_ID", <%=cid%>.getSpreadsheetId());
+	if (<%=cid%>.hasSpreadsheetId()) { // not if creating the document failed
+		globalMap.put("<%=cid%>_FILE_ID", <%=cid%>.getSpreadsheetId());
+	}
 	<%=cid%>.setSheetName(<%=sheetName%>);
 <%	if (appendRows == false) { %>
 	<%=cid%>.setStartRowIndex(<%=startRowIndex%>);
@@ -131,13 +135,12 @@
 			String header = headerMap.get(i); %>
     <%=cid%>.addValue(<%=header%>, null);
 <%		} %>
-    // add header record to request
+    // add header record to request, NB_LINE counts only the data rows
     try {
 		<%=cid%>.addRow();
-    	nb_line_<%=cid%>++;
     } catch (Exception e) {
-		<%=cid%>.error("Add header row in line: " + nb_line_<%=cid%> + " failed: " + e.getMessage(), e);
-    	globalMap.put("<%=cid%>_ERROR_MESSAGE", "Add header row in line: " + nb_line_<%=cid%> + " failed: " + e.getMessage());
+		<%=cid%>.error("Add header row failed: " + e.getMessage(), e);
+    	globalMap.put("<%=cid%>_ERROR_MESSAGE", "Add header row failed: " + e.getMessage());
 <%		if (dieOnError) { %>
 			throw e;
 <%		} else { %>

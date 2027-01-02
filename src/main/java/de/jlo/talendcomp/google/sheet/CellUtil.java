@@ -66,6 +66,40 @@ public class CellUtil {
         return colRef.toString();
     }
 
+    /**
+     * Converts a column as the user configures it into the 0-based index:
+     * a column name ("A", "BC") or a number starting with 1 like in Google Sheets (1 = A),
+     * also as text ("3").
+     * @return 0-based column index
+     */
+    public static int toColumnIndex(String column) {
+    	if (isEmpty(column)) {
+    		throw new IllegalArgumentException("The column cannot be empty");
+    	}
+    	String c = column.trim();
+    	if (c.matches("[0-9]+")) {
+    		return toColumnIndex(Integer.valueOf(c));
+    	}
+    	if (c.matches("\\$?[A-Za-z]+") == false) {
+    		throw new IllegalArgumentException("Invalid column: \"" + column + "\". Use a column name (A, B, ... AA) or a number starting with 1 (1 = A)");
+    	}
+    	return convertColStringToIndex(c);
+    }
+
+    /**
+     * @param columnNumber column number starting with 1 like in Google Sheets (1 = A)
+     * @return 0-based column index
+     */
+    public static int toColumnIndex(Integer columnNumber) {
+    	if (columnNumber == null) {
+    		throw new IllegalArgumentException("The column number cannot be null");
+    	}
+    	if (columnNumber < 1) {
+    		throw new IllegalArgumentException("Invalid column number: " + columnNumber + ". Column numbers start with 1 (1 = A), since version 7.0");
+    	}
+    	return columnNumber - 1;
+    }
+
     public static boolean isEmpty(String s) {
     	if (s == null || s.trim().isEmpty()) {
     		return true;
@@ -96,11 +130,19 @@ public class CellUtil {
     	return lastColumnIndex;
     }
 
+    /**
+     * Builds a range in A1 notation, e.g. Sheet1!B2:D10 or Sheet1!B2:D (all rows from 2 on)
+     * @param sheetName name of the sheet, quoted if necessary
+     * @param firstColumnName first column (A, B...)
+     * @param lastColumnIndex 0-based index of the last column (absolute, not relative to the first column), &lt; 0 means no end column
+     * @param firstRowIndex first row, starts with 1, null means from the first row
+     * @param lastRowIndex last row, starts with 1, null means up to the last row
+     */
     public static String buildRange(String sheetName, String firstColumnName, int lastColumnIndex, Integer firstRowIndex, Integer lastRowIndex) {
     	StringBuilder sb = new StringBuilder();
     	boolean hasSheetName = false;
     	if (isEmpty(sheetName) == false) {
-    		sb.append(sheetName);
+    		sb.append(quoteSheetName(sheetName));
     		hasSheetName = true;
     	}
     	if (isEmpty(firstColumnName) == false) {
@@ -114,7 +156,7 @@ public class CellUtil {
 				}
 				sb.append(firstRowIndex);
 			}
-			if (lastColumnIndex > 0) {
+			if (lastColumnIndex >= 0) {
 				sb.append(":");
 				sb.append(convertNumToColString(lastColumnIndex));
 				if (lastRowIndex != null) {
@@ -135,6 +177,16 @@ public class CellUtil {
     	}
     }
     
+    /**
+     * Sheet names with other characters than letters, digits and _ must be quoted in the A1 notation
+     */
+    public static String quoteSheetName(String sheetName) {
+    	if (sheetName.matches("[A-Za-z0-9_]+") || (sheetName.startsWith("'") && sheetName.endsWith("'") && sheetName.length() > 1)) {
+    		return sheetName;
+    	}
+    	return "'" + sheetName.replace("'", "''") + "'";
+    }
+
     /**
      * Extracts from a ref string the last row index.
      * @param ref

@@ -40,9 +40,14 @@ public class GoogleSheetInput extends GoogleSheet {
 		super();
 	}
 	
+	/**
+	 * @return the last row to read (starts with 1) or null for all rows
+	 */
 	public Integer getLastRowIndex() {
 		if (limit != null && limit.intValue() > 0) {
-			return startRowIndex + limit.intValue();
+			// with header names the start row is the header row
+			int firstDataRow = startRowIndex + (findColumnByHeader ? 1 : 0);
+			return firstDataRow + limit.intValue() - 1;
 		} else {
 			return lastRowIndex;
 		}
@@ -50,7 +55,9 @@ public class GoogleSheetInput extends GoogleSheet {
 	
 	public void executeQuery() throws Exception {
 		debug("Execute query...");
-		range = CellUtil.buildRange(getSheetName(), startColumnName, lastColumnIndex, startRowIndex, getLastRowIndex());
+		// the column positions are relative to the start column, the range needs the absolute last column
+		int absoluteLastColumnIndex = lastColumnIndex < 0 ? -1 : CellUtil.convertColStringToIndex(startColumnName) + lastColumnIndex;
+		range = CellUtil.buildRange(getSheetName(), startColumnName, absoluteLastColumnIndex, startRowIndex, getLastRowIndex());
 		if (range == null || range.trim().isEmpty()) {
 			throw new Exception("No range set. Please refer to Google Spreadsheet A1-notation for ranges!");
 		}
@@ -76,7 +83,7 @@ public class GoogleSheetInput extends GoogleSheet {
 		debug("    count received rows: " + countRows);
 		currentRow = null;
 		currentRowIndex = -1;
-		if (findColumnByHeader) {
+		if (findColumnByHeader && countRows > 0) {
 			fetchHeaderRow();
 			configColumnPositions();
 		}
@@ -161,19 +168,20 @@ public class GoogleSheetInput extends GoogleSheet {
 			throw new IllegalStateException("No current row available. Check if there are results received and take care you call next() before.");
 		}
 		Object current = null;
-		if (schemaColumnIndex < currentRow.size()) {
-			Integer sheetColumnIndex = columnIndexes.get(schemaColumnIndex);
-			if (sheetColumnIndex == null) {
-				throw new IllegalStateException("No sheetColumnIndex found for schemaColumnIndex: " +schemaColumnIndex);
+		Integer sheetColumnIndex = columnIndexes.get(schemaColumnIndex);
+		if (sheetColumnIndex == null) {
+			if (missingColumns.contains(schemaColumnIndex) == false) {
+				throw new IllegalStateException("No sheetColumnIndex found for schemaColumnIndex: " + schemaColumnIndex);
 			}
-			if (sheetColumnIndex < currentRow.size()) {
-				current = currentRow.get(sheetColumnIndex);
-			}
-			// Google returns empty Strings in case of they have to fill the row array with "null" values
-			if (current instanceof String) {
-				if (((String) current).isEmpty()) {
-					current = null;
-				}
+			// the column is missing in the header and this is allowed: always null
+		} else if (sheetColumnIndex < currentRow.size()) {
+			// Google leaves out the empty cells at the end of a row
+			current = currentRow.get(sheetColumnIndex);
+		}
+		// Google returns empty Strings in case of they have to fill the row array with "null" values
+		if (current instanceof String) {
+			if (((String) current).isEmpty()) {
+				current = null;
 			}
 		}
 		Object value = null;
@@ -189,7 +197,7 @@ public class GoogleSheetInput extends GoogleSheet {
 	}
 
 	private void throwNullValueException(int columnIndex) throws Exception {
-		throw new Exception("Null value detected in the not nullable column with index: " + columnIndex + " in the row: " + currentRowIndex);
+		throw new Exception("Null value detected in the not nullable column with index: " + columnIndex + " in the row: " + getCurrentRowIndex());
 	}
 	
 	public String getStringCellValue(int schemaColumnIndex, boolean isNullable, boolean useLast, boolean trim) throws Exception {
@@ -279,25 +287,34 @@ public class GoogleSheetInput extends GoogleSheet {
 		}
 	}
 
-	public void setStartColumnName(String startColumnName) {
-		if (CellUtil.isEmpty(startColumnName) == false) {
-			this.startColumnName = startColumnName;
+	/**
+	 * @param startColumn column name (A, B...) or number starting with 1 (1 = A)
+	 */
+	public void setStartColumnName(String startColumn) {
+		if (CellUtil.isEmpty(startColumn) == false) {
+			this.startColumnName = CellUtil.convertNumToColString(CellUtil.toColumnIndex(startColumn));
 		}
 	}
 
-	public void setStartColumnName(Integer startSheetColumnIndex) {
-		if (startSheetColumnIndex != null) {
-			this.startColumnName = CellUtil.convertNumToColString(startSheetColumnIndex);
+	/**
+	 * @param startColumnNumber column number starting with 1 (1 = A)
+	 */
+	public void setStartColumnName(Integer startColumnNumber) {
+		if (startColumnNumber != null) {
+			this.startColumnName = CellUtil.convertNumToColString(CellUtil.toColumnIndex(startColumnNumber));
 		}
 	}
 
 	public void configColumnPositions() throws Exception {
 		if (headerRow != null) {
 			debug("Configure column positions...");
-			Map<String, Integer> namesFromHeaderRow = new HashMap<String, Integer>();
+			Map<String, Integer> namesFromHeaderRow = new java.util.LinkedHashMap<String, Integer>(); // a pattern finds the first matching column
 			for (int i = 0; i < headerRow.size(); i++) {
 				String name = headerRow.get(i);
-				namesFromHeaderRow.put(name.trim().toLowerCase(), i);
+				String key = name.trim().toLowerCase();
+				if (namesFromHeaderRow.containsKey(key) == false) {
+					namesFromHeaderRow.put(key, i); // the first column with this name counts
+				}
 			}
 			for (Map.Entry<Integer, String> nameFromSchema : namesFromSchema.entrySet()) {
 				Boolean ignoreMissing = ignoreMissingMap.get(nameFromSchema.getKey());
@@ -342,7 +359,7 @@ public class GoogleSheetInput extends GoogleSheet {
 			}
 			return null;
 		} else {
-			return namesFromHeaderRow.get(pattern.toLowerCase());
+			return namesFromHeaderRow.get(pattern.trim().toLowerCase());
 		}
 	}
 	
@@ -369,33 +386,24 @@ public class GoogleSheetInput extends GoogleSheet {
 	
 	/**
 	 * map the value in the row column to an sheet column
-	 * @param schemaColumnIndex index in the data row (parameter of writeRow method)
-	 * @param columnIndex 0 - n
+	 * @param schemaColumnIndex index (0-based) in the schema
+	 * @param columnNumber column number starting with 1 (1 = A, relative to the start column), null means the position in the schema
 	 */
-	public void setDataColumnPosition(int schemaColumnIndex, Integer columnIndex) {
-		if (columnIndex != null) {
-			checkForLastColumnIndex(columnIndex);
-			columnIndexes.put(schemaColumnIndex, columnIndex);
-		} else {
-			checkForLastColumnIndex(schemaColumnIndex);
-			columnIndexes.put(schemaColumnIndex, schemaColumnIndex);
-		}
+	public void setDataColumnPosition(int schemaColumnIndex, Integer columnNumber) {
+		int cellColumnIndex = columnNumber != null ? CellUtil.toColumnIndex(columnNumber) : schemaColumnIndex;
+		checkForLastColumnIndex(cellColumnIndex);
+		columnIndexes.put(schemaColumnIndex, cellColumnIndex);
 	}
 
 	/**
 	 * map the value in the row column to an sheet column
-	 * @param schemaColumnIndex index in the data row (parameter of writeRow method)
-	 * @param columnIndex 0 - n
+	 * @param schemaColumnIndex index (0-based) in the schema
+	 * @param column column name (A, B...) or number starting with 1 (1 = A), null means the position in the schema
 	 */
-	public void setDataColumnPosition(int schemaColumnIndex, String columnIndex) {
-		if (columnIndex != null) {
-			int cellColumnIndex = CellUtil.convertColStringToIndex(columnIndex);
-			checkForLastColumnIndex(cellColumnIndex);
-			columnIndexes.put(schemaColumnIndex, cellColumnIndex);
-		} else {
-			checkForLastColumnIndex(schemaColumnIndex);
-			columnIndexes.put(schemaColumnIndex, schemaColumnIndex);
-		}
+	public void setDataColumnPosition(int schemaColumnIndex, String column) {
+		int cellColumnIndex = CellUtil.isEmpty(column) == false ? CellUtil.toColumnIndex(column) : schemaColumnIndex;
+		checkForLastColumnIndex(cellColumnIndex);
+		columnIndexes.put(schemaColumnIndex, cellColumnIndex);
 	}
 
 	public String getRange() {
@@ -406,11 +414,21 @@ public class GoogleSheetInput extends GoogleSheet {
 		return findColumnByHeader;
 	}
 
+	/**
+	 * @param findColumnByHeader true: the start row is the header row, the columns are found by their names
+	 * @param lastColumnToCheck last column (name or number starting with 1) which can contain a header name
+	 */
 	public void setFindColumnByHeader(boolean findColumnByHeader, String lastColumnToCheck) {
 		this.findColumnByHeader = findColumnByHeader;
 		if (CellUtil.isEmpty(lastColumnToCheck) == false) {
-			int cellColumnIndex = CellUtil.convertColStringToIndex(lastColumnToCheck);
-			checkForLastColumnIndex(cellColumnIndex);
+			checkForLastColumnIndex(CellUtil.toColumnIndex(lastColumnToCheck));
+		}
+	}
+
+	public void setFindColumnByHeader(boolean findColumnByHeader, Integer lastColumnToCheck) {
+		this.findColumnByHeader = findColumnByHeader;
+		if (lastColumnToCheck != null) {
+			checkForLastColumnIndex(CellUtil.toColumnIndex(lastColumnToCheck));
 		}
 	}
 

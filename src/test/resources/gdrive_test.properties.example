@@ -1,0 +1,15 @@
+# Settings for the live tests (TestGoogleSheetLiveServiceAccount, TestGoogleSheetLiveOAuth),
+# copy to ~/gdrive_test.properties (or set the path with -Dgdrive.test.properties=...)
+timeout.seconds=120
+
+# Service account: JSON key, the Google Sheets API must be enabled in its project
+credential.file=/path/to/service-account-key.json
+# spreadsheet shared with the service account (editor), the test writes into the sheet "tGoogleSheet test"
+# (created if missing). A service account cannot create spreadsheets itself. Without it the test is skipped.
+spreadsheet.id=
+
+# OAuth client of the type Desktop app (client secret JSON). The test creates and deletes its own spreadsheet.
+# The first run needs the approval in the browser: mvn test -Dtest=TestGoogleSheetLiveOAuth -Dgdrive.oauth.authorize=true
+oauth-credential.file=/path/to/client_secret.json
+# name of the stored token (default tGoogleSheet-test)
+oauth.user=

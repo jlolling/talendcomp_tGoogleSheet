@@ -1,5 +1,5 @@
 /**
- * Copyright 2015 Jan Lolling jan.lolling@gmail.com
+ * Copyright 2021 Jan Lolling jan.lolling@gmail.com
  * 
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,13 +20,20 @@ import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.text.ParsePosition;
 import java.text.SimpleDateFormat;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 public final class TypeUtil {
 	
+	private static final Pattern NUMBER_PATTERN = Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\d{1,3}(,\\d{3})+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
 	private final Map<String, DecimalFormat> numberformatMap = new HashMap<String, DecimalFormat>();
 	private SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
 	
@@ -40,10 +47,72 @@ public final class TypeUtil {
 		if (nf == null) {
 			Locale locale = new Locale(localeStr);
 			nf = (DecimalFormat) NumberFormat.getInstance(locale);
-			nf.setGroupingUsed(false);
 			numberformatMap.put(localeStr, nf);
 		}
 		return nf;
+	}
+	
+	/**
+	 * Parses the whole text as number and fails if this is not possible.
+	 * Without a locale the decimal separator is a dot and commas are only accepted as thousands separators
+	 * @param value the text
+	 * @param localeStr optional locale
+	 * @return the number, never null
+	 * @throws Exception if the text is not a number
+	 */
+	private BigDecimal parseNumber(String value, String localeStr) throws Exception {
+		String text = value.trim();
+		if (localeStr == null || localeStr.trim().isEmpty()) {
+			if (NUMBER_PATTERN.matcher(text).matches()) {
+				return new BigDecimal(text.replace(",", ""));
+			}
+		} else {
+			DecimalFormat decfrm = getNumberFormat(localeStr);
+			decfrm.setParseBigDecimal(true);
+			ParsePosition pp = new ParsePosition(0);
+			Number number = decfrm.parse(text, pp);
+			if (number instanceof BigDecimal && pp.getIndex() == text.length()) {
+				return (BigDecimal) number;
+			}
+		}
+		throw new Exception("Cannot convert: \"" + value + "\" into a number");
+	}
+	
+	/**
+	 * Takes care a number fits into the integer type, otherwise it would be silently changed into another number.
+	 * Decimals are allowed, they will be cut off.
+	 */
+	private Number checkRange(Number value, long min, long max, String typeName) throws Exception {
+		BigDecimal number = null;
+		try {
+			number = new BigDecimal(value.toString());
+		} catch (NumberFormatException e) {
+			throw new Exception("Cannot convert: " + value + " into " + typeName, e); // NaN or Infinity
+		}
+		if (number.compareTo(BigDecimal.valueOf(min).subtract(BigDecimal.ONE)) <= 0 
+				|| number.compareTo(BigDecimal.valueOf(max).add(BigDecimal.ONE)) >= 0) {
+			throw new Exception("Cannot convert: " + value + " into " + typeName + ", the value is out of range");
+		}
+		return value;
+	}
+	
+	/**
+	 * Without a locale the number is formatted as plain number: dot as decimal separator,
+	 * no thousands separators, not rounded and without trailing zeros
+	 */
+	private String formatNumber(Number value, String localeStr) {
+		if (localeStr != null && localeStr.trim().isEmpty() == false) {
+			return getNumberFormat(localeStr).format(value);
+		}
+		String text = value.toString();
+		if (NUMBER_PATTERN.matcher(text).matches() == false) {
+			return text; // NaN or Infinity
+		}
+		BigDecimal number = new BigDecimal(text);
+		if (number.signum() == 0) {
+			return "0";
+		}
+		return number.stripTrailingZeros().toPlainString();
 	}
 	
 	public Object convertToDatatype(String value, String dataType, String options) throws Exception {
@@ -86,7 +155,7 @@ public final class TypeUtil {
 		} else if ("false".equals(value)) {
 			return Boolean.FALSE;
 		} else if ("t".equals(value)) {
-			return Boolean.FALSE;
+			return Boolean.TRUE;
 		} else if ("f".equals(value)) {
 			return Boolean.FALSE;
 		} else if ("1".equals(value)) {
@@ -168,6 +237,14 @@ public final class TypeUtil {
 			}
 		} else if (value instanceof Date) {
 			return (Date) value;
+		} else if (value instanceof LocalDate) {
+			return Date.from(((LocalDate) value).atStartOfDay(ZoneId.systemDefault()).toInstant());
+		} else if (value instanceof LocalDateTime) {
+			return Date.from(((LocalDateTime) value).atZone(ZoneId.systemDefault()).toInstant());
+		} else if (value instanceof ZonedDateTime) {
+			return Date.from(((ZonedDateTime) value).toInstant());
+		} else if (value instanceof OffsetDateTime) {
+			return Date.from(((OffsetDateTime) value).toInstant());
 		} else if (value != null) {
 			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into Date");
 		} else {
@@ -183,8 +260,7 @@ public final class TypeUtil {
 			}
 			return (String) value;
 		} else if (value instanceof Number) {
-			DecimalFormat decfrm = getNumberFormat(locale);
-			return decfrm.format(value);
+			return formatNumber((Number) value, locale);
 		} else if (value instanceof Date) {
 			return sdf.format((Date) value);
 		} else if (value != null) {
@@ -210,15 +286,30 @@ public final class TypeUtil {
 		}
 	}
 
+	public Byte convertToByte(Object value, String locale) throws Exception {
+		if (value instanceof String) {
+			String valueStr = (String) value;
+			if (valueStr.isEmpty()) {
+				return null;
+			}
+			return checkRange(parseNumber(valueStr, locale), Byte.MIN_VALUE, Byte.MAX_VALUE, "Byte").byteValue();
+		} else if (value instanceof Number) {
+			Number valueNum = (Number) value;
+			return checkRange(valueNum, Byte.MIN_VALUE, Byte.MAX_VALUE, "Byte").byteValue();
+		} else if (value != null) {
+			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into Byte");
+		} else {
+			return null;
+		}
+	}
+
 	public Double convertToDouble(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (value == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(false);
-			return decfrm.parse(valueStr).doubleValue();
+			return parseNumber(valueStr, locale).doubleValue();
 		} else if (value instanceof Number) {
 			Number valueNum = (Number) value;
 			return valueNum.doubleValue();
@@ -232,15 +323,13 @@ public final class TypeUtil {
 	public Integer convertToInteger(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (value == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(false);
-			return decfrm.parse(valueStr).intValue();
+			return checkRange(parseNumber(valueStr, locale), Integer.MIN_VALUE, Integer.MAX_VALUE, "Integer").intValue();
 		} else if (value instanceof Number) {
 			Number valueNum = (Number) value;
-			return valueNum.intValue();
+			return checkRange(valueNum, Integer.MIN_VALUE, Integer.MAX_VALUE, "Integer").intValue();
 		} else if (value != null) {
 			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into Integer");
 		} else {
@@ -251,15 +340,13 @@ public final class TypeUtil {
 	public Short convertToShort(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (value == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(false);
-			return decfrm.parse(valueStr).shortValue();
+			return checkRange(parseNumber(valueStr, locale), Short.MIN_VALUE, Short.MAX_VALUE, "Short").shortValue();
 		} else if (value instanceof Number) {
 			Number valueNum = (Number) value;
-			return valueNum.shortValue();
+			return checkRange(valueNum, Short.MIN_VALUE, Short.MAX_VALUE, "Short").shortValue();
 		} else if (value != null) {
 			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into Short");
 		} else {
@@ -270,12 +357,10 @@ public final class TypeUtil {
 	public Float convertToFloat(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (value == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(false);
-			return decfrm.parse(valueStr).floatValue();
+			return parseNumber(valueStr, locale).floatValue();
 		} else if (value instanceof Number) {
 			Number valueNum = (Number) value;
 			return valueNum.floatValue();
@@ -289,15 +374,13 @@ public final class TypeUtil {
 	public Long convertToLong(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (value == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(false);
-			return decfrm.parse(valueStr).longValue();
+			return checkRange(parseNumber(valueStr, locale), Long.MIN_VALUE, Long.MAX_VALUE, "Long").longValue();
 		} else if (value instanceof Number) {
 			Number valueNum = (Number) value;
-			return valueNum.longValue();
+			return checkRange(valueNum, Long.MIN_VALUE, Long.MAX_VALUE, "Long").longValue();
 		} else if (value != null) {
 			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into Long");
 		} else {
@@ -308,30 +391,15 @@ public final class TypeUtil {
 	public BigDecimal convertToBigDecimal(Object value, String locale) throws Exception {
 		if (value instanceof String) {
 			String valueStr = (String) value;
-			if (valueStr == null || valueStr.isEmpty()) {
+			if (valueStr.isEmpty()) {
 				return null;
 			}
-			DecimalFormat decfrm = getNumberFormat(locale);
-			decfrm.setParseBigDecimal(true);
-			ParsePosition pp = new ParsePosition(0);
-			return (BigDecimal) decfrm.parse(valueStr, pp);
+			return parseNumber(valueStr, locale);
 		} else if (value instanceof BigDecimal) {
 			return (BigDecimal) value;
-		} else if (value instanceof Long) {
-			Number valueNum = (Number) value;
-			return new BigDecimal(valueNum.longValue());
-		} else if (value instanceof Integer) {
-			Number valueNum = (Number) value;
-			return new BigDecimal(valueNum.intValue());
-		} else if (value instanceof Short) {
-			Number valueNum = (Number) value;
-			return new BigDecimal(valueNum.shortValue());
-		} else if (value instanceof Double) {
-			Number valueNum = (Number) value;
-			return new BigDecimal(valueNum.doubleValue());
-		} else if (value instanceof Float) {
-			Number valueNum = (Number) value;
-			return new BigDecimal(valueNum.floatValue());
+		} else if (value instanceof Number) {
+			// use the decimal representation, new BigDecimal(0.1d) would provide 0.1000000000000000055...
+			return new BigDecimal(value.toString());
 		} else if (value != null) {
 			throw new Exception("Cannot convert: " + value + " of type: " + value.getClass().getName() + " into BigDecimal");
 		} else {
