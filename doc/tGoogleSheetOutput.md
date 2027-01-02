@@ -104,6 +104,7 @@ Copy the folder `tGoogleSheetOutput` into the user component folder of the Studi
 - *Delete rows after last written row* deletes whole rows, also cells left or right of the written columns.
 - Google does not allow to delete all rows of a sheet; an empty result (no rows written from row 1 on) clears row 1 and deletes the rest.
 - The header row is always written at the start row; when appending no header is written.
+- The button next to *Credentials file* opens a save dialog, not an open dialog: Talend Studio does this for every file setting of a component whose name contains "Output" (on macOS existing files are greyed out). Type or paste the path, choose the folder in the dialog and type the file name, or use a context variable.
 
 ## Troubleshooting
 
