@@ -18,7 +18,6 @@ import com.google.api.client.extensions.java6.auth.oauth2.AuthorizationCodeInsta
 import com.google.api.client.extensions.jetty.auth.oauth2.LocalServerReceiver;
 import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeFlow;
 import com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets;
-import com.google.api.client.googleapis.auth.oauth2.GoogleCredential;
 import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
 import com.google.api.client.http.HttpRequest;
 import com.google.api.client.http.HttpRequestInitializer;
@@ -35,6 +34,9 @@ import com.google.api.services.sheets.v4.SheetsRequest;
 import com.google.api.services.sheets.v4.SheetsScopes;
 import com.google.api.services.sheets.v4.model.Sheet;
 import com.google.api.services.sheets.v4.model.Spreadsheet;
+import com.google.auth.http.HttpCredentialsAdapter;
+import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ServiceAccountCredentials;
 
 
 public abstract class GoogleSheet {
@@ -43,9 +45,13 @@ public abstract class GoogleSheet {
 	private static final Map<String, GoogleSheet> clientCache = new HashMap<String, GoogleSheet>();
 	private HttpTransport HTTP_TRANSPORT = null;
 	private final JsonFactory JSON_FACTORY = new GsonFactory();
-	private File keyFile; // *.p12 key file is needed
+	private File keyFile; // JSON key file of the service account
 	private String clientSecretFile = null;
 	private String accountEmail;
+	private String credentialFile = null;
+	private String serviceAccountEmail = null;
+	static final String DEFAULT_TOKEN_NAME = "user";
+	private HttpRequestInitializer credential = null;
 	private String applicationName = null;
 	private boolean useServiceAccount = true;
 	private boolean useApplicationClientID = false;
@@ -62,9 +68,23 @@ public abstract class GoogleSheet {
 	private Sheets sheetService = null;
 	private Locale defaultLocale = null;
 	private String sheetName = null;
+	// only for tests: replaces the connection to Google, no authorization takes place
+	private static HttpTransport testTransport = null;
 	
 	public GoogleSheet() throws Exception {
-		HTTP_TRANSPORT = GoogleNetHttpTransport.newTrustedTransport();
+		if (testTransport != null) {
+			HTTP_TRANSPORT = testTransport;
+		} else {
+			HTTP_TRANSPORT = GoogleNetHttpTransport.newTrustedTransport();
+		}
+	}
+	
+	/**
+	 * Only for tests: all following clients send their requests to this transport instead of Google
+	 * and skip the authorization. null restores the normal behaviour.
+	 */
+	static void setTestTransport(HttpTransport transport) {
+		testTransport = transport;
 	}
 	
 	public static void putIntoCache(String key, GoogleSheet client) {
@@ -80,6 +100,84 @@ public abstract class GoogleSheet {
 			throw new IllegalStateException("Sheets service not initialized! Call initializeClient() before.");
 		}
 		return sheetService;
+	}
+
+	/**
+	 * The JSON file with the credentials: the key of a service account or an OAuth client of the type Desktop app.
+	 * initializeClient() detects the kind from the content.
+	 */
+	public void setCredentialFile(String credentialFile) {
+		if (credentialFile == null || credentialFile.trim().isEmpty()) {
+			throw new IllegalArgumentException("Credentials file is not set: the JSON key of a service account or the JSON file of an OAuth client (Desktop app)");
+		}
+		this.credentialFile = credentialFile.trim();
+	}
+
+	/**
+	 * Google answers a missing share of the spreadsheet only with 403 "The caller does not have permission" (reason forbidden).
+	 * Other 403 errors (API not enabled, quota) have another reason or status and keep the message of Google.
+	 */
+	static boolean isNoAccessError(Exception e) {
+		if (e instanceof com.google.api.client.googleapis.json.GoogleJsonResponseException) {
+			com.google.api.client.googleapis.json.GoogleJsonResponseException gre = (com.google.api.client.googleapis.json.GoogleJsonResponseException) e;
+			if (gre.getStatusCode() == 403 && gre.getDetails() != null) {
+				String message = gre.getDetails().getMessage();
+				return message != null && message.startsWith("The caller does not have permission");
+			}
+		}
+		return false;
+	}
+
+	String buildNoAccessMessage(Exception e) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("No access to the spreadsheet ");
+		sb.append(spreadsheetId != null ? spreadsheetId : "");
+		if (useServiceAccount) {
+			sb.append(": share it with the service account ");
+			sb.append(serviceAccountEmail != null ? serviceAccountEmail : "(client_email in the credentials file)");
+			sb.append(" (Viewer to read, Editor to write), or check the File ID.");
+		} else {
+			sb.append(" for the Google account of the OAuth login (stored token: ");
+			sb.append(accountEmail != null && accountEmail.trim().isEmpty() == false ? accountEmail.trim() : DEFAULT_TOKEN_NAME);
+			sb.append("): share it with this account (Viewer to read, Editor to write), or check the File ID.");
+		}
+		sb.append(" Google answered: 403 The caller does not have permission");
+		return sb.toString();
+	}
+
+	/**
+	 * A service account key has "type": "service_account", an OAuth client for desktop apps the section "installed".
+	 */
+	private void detectCredentialType() throws Exception {
+		File f = new File(credentialFile);
+		if (f.canRead() == false) {
+			throw new IOException("Credentials file: " + f.getAbsolutePath() + " does not exist or is not readable");
+		}
+		com.google.gson.JsonObject json;
+		try (Reader r = new FileReader(f)) {
+			json = com.google.gson.JsonParser.parseReader(r).getAsJsonObject();
+		} catch (Exception e) {
+			throw new Exception("The credentials file: " + f.getAbsolutePath() + " is not a JSON file (P12 keys are no longer supported since version 7.0, create a JSON key for the service account in the Google Cloud console): " + e.getMessage(), e);
+		}
+		String type = json.has("type") && json.get("type").isJsonPrimitive() ? json.get("type").getAsString() : null;
+		if ("service_account".equals(type)) {
+			debug("Credentials file is the key of a service account");
+			useServiceAccount = true;
+			useApplicationClientID = false;
+			keyFile = f;
+			if (json.has("client_email") && json.get("client_email").isJsonPrimitive()) {
+				serviceAccountEmail = json.get("client_email").getAsString();
+			}
+		} else if (json.has("installed")) {
+			debug("Credentials file is an OAuth client (Desktop app)");
+			useServiceAccount = false;
+			useApplicationClientID = true;
+			clientSecretFile = credentialFile;
+		} else if (json.has("web")) {
+			throw new Exception("The credentials file: " + f.getAbsolutePath() + " is an OAuth client of the type Web application. Create an OAuth client of the type Desktop app in the Google Cloud console.");
+		} else {
+			throw new Exception("The credentials file: " + f.getAbsolutePath() + " is neither the JSON key of a service account nor an OAuth client of the type Desktop app" + (type != null ? " (type: " + type + ")" : "") + ".");
+		}
 	}
 
 	public void setKeyFile(String file) {
@@ -98,6 +196,17 @@ public abstract class GoogleSheet {
 		this.applicationName = applicationName;
 	}
 
+	/**
+	 * For tests: the credential of the client, e.g. to delete a test spreadsheet with the Drive API.
+	 */
+	HttpRequestInitializer getCredential() {
+		return credential;
+	}
+
+	public boolean isUseServiceAccount() {
+		return useServiceAccount;
+	}
+
 	public void setUseServiceAccount(boolean useServiceAccount) {
 		this.useServiceAccount = useServiceAccount;
 	}
@@ -106,34 +215,29 @@ public abstract class GoogleSheet {
 		this.clientSecretFile = clientSecretFile;
 	}
 	
-	private Credential authorizeWithServiceAccount() throws Exception {
-		debug("Authorize with service account...");
+	private static final List<String> SCOPES = Arrays.asList(SheetsScopes.SPREADSHEETS, SheetsScopes.DRIVE_FILE, SheetsScopes.DRIVE);
+
+	/**
+	 * Only JSON keys are supported: they contain the account email. P12 keys are no longer supported since 7.0.
+	 */
+	private HttpRequestInitializer authorizeWithServiceAccount() throws Exception {
+		debug("Authorize with service account JSON key...");
 		if (keyFile == null) {
-			throw new Exception("KeyFile not set!");
+			throw new Exception("Key file of the service account is not set!");
 		}
 		if (keyFile.canRead() == false) {
-			throw new IOException("keyFile:" + keyFile.getAbsolutePath()
-					+ " is not readable");
+			throw new IOException("keyFile:" + keyFile.getAbsolutePath() + " is not readable");
 		}
-		if (accountEmail == null || accountEmail.isEmpty()) {
-			throw new Exception("account email cannot be null or empty");
+		GoogleCredentials credentials;
+		try (java.io.InputStream in = new java.io.FileInputStream(keyFile)) {
+			credentials = GoogleCredentials.fromStream(in);
+		} catch (IOException e) {
+			throw new Exception("The key file: " + keyFile.getAbsolutePath() + " is not a JSON key of a service account (P12 keys are no longer supported since version 7.0, create a JSON key in the Google Cloud console): " + e.getMessage(), e);
 		}
-		// Authorization.
-		return new GoogleCredential.Builder()
-				.setTransport(HTTP_TRANSPORT)
-				.setJsonFactory(JSON_FACTORY)
-				.setServiceAccountId(accountEmail)
-				.setServiceAccountScopes(Arrays.asList(SheetsScopes.SPREADSHEETS,SheetsScopes.DRIVE_FILE,SheetsScopes.DRIVE))
-				.setServiceAccountPrivateKeyFromP12File(keyFile)
-				.setClock(new Clock() {
-					@Override
-					public long currentTimeMillis() {
-						// we must be sure, that we are always in the past from Googles point of view
-						// otherwise we get an "invalid_grant" error
-						return System.currentTimeMillis() - timeMillisOffsetToPast;
-					}
-				})
-				.build();
+		if ((credentials instanceof ServiceAccountCredentials) == false) {
+			throw new Exception("The key file: " + keyFile.getAbsolutePath() + " is not the JSON key of a service account. For an OAuth client use the authentication method Client-ID.");
+		}
+		return new HttpCredentialsAdapter(credentials.createScoped(SCOPES));
 	}
 
 	private Credential authorizeWithClientSecret() throws Exception {
@@ -181,7 +285,7 @@ public abstract class GoogleSheet {
 				HTTP_TRANSPORT, 
 				JSON_FACTORY, 
 				clientSecrets, 
-				Arrays.asList(SheetsScopes.SPREADSHEETS,SheetsScopes.DRIVE_FILE,SheetsScopes.DRIVE))
+				SCOPES)
 			.setDataStoreFactory(fdsf)
 			.setClock(new Clock() {
 				@Override
@@ -195,7 +299,7 @@ public abstract class GoogleSheet {
 		// Authorize.
 		return new AuthorizationCodeInstalledApp(
 				flow,
-				new LocalServerReceiver()).authorize(accountEmail);
+				new LocalServerReceiver()).authorize(accountEmail != null && accountEmail.trim().isEmpty() == false ? accountEmail.trim() : DEFAULT_TOKEN_NAME);
 	}
 
 	/**
@@ -204,22 +308,30 @@ public abstract class GoogleSheet {
 	 * @throws Exception
 	 */
 	public void initializeClient() throws Exception {
+		if (credentialFile != null && (testTransport == null || new File(credentialFile).canRead())) {
+			detectCredentialType();
+		}
 		// Authorization.
-		final Credential credential;
-		if (useServiceAccount) {
+		final HttpRequestInitializer credential;
+		if (testTransport != null) {
+			credential = null;
+		} else if (useServiceAccount) {
 			credential = authorizeWithServiceAccount();
 		} else if (useApplicationClientID) {
 			credential = authorizeWithClientSecret();
 		} else {
 			throw new IllegalStateException("No authorisation method set!");
 		}
+		this.credential = credential;
 		sheetService = new Sheets.Builder(
 				HTTP_TRANSPORT, 
 				JSON_FACTORY, 	
 				new HttpRequestInitializer() {
   					@Override
 					public void initialize(final HttpRequest httpRequest) throws IOException {
-						credential.initialize(httpRequest);
+						if (credential != null) {
+							credential.initialize(httpRequest);
+						}
 						httpRequest.setConnectTimeout(timeoutInSeconds * 1000);
 						httpRequest.setReadTimeout(timeoutInSeconds * 1000);
 					}
@@ -229,27 +341,17 @@ public abstract class GoogleSheet {
 	}
 	
 	public void info(String message) {
-		if (logger != null) {
-			logger.info(message);
-		} else {
-			System.out.println("INFO: " + message);	
-		}
+		logger.info(message);
 	}
 	
 	public void debug(String message) {
-		if (logger != null && logger.isDebugEnabled()) {
+		if (logger.isDebugEnabled()) {
 			logger.debug(message);
-		} else {
-			System.out.println("DEBUG: " + message);
 		}
 	}
 
 	public void warn(String message) {
-		if (logger != null) {
-			logger.warn(message);
-		} else {
-			System.err.println("WARN: " + message);
-		}
+		logger.warn(message);
 	}
 	
 	public void error(String message) {
@@ -257,14 +359,10 @@ public abstract class GoogleSheet {
 	}
 
 	public void error(String message, Exception e) {
-		if (logger != null) {
-			if (e != null) {
-				logger.error(message, e);
-			} else {
-				logger.error(message);
-			}
+		if (e != null) {
+			logger.error(message, e);
 		} else {
-			System.err.println("ERROR: " + message);
+			logger.error(message);
 		}
 	}
 
@@ -290,6 +388,10 @@ public abstract class GoogleSheet {
 		return maxRetriesInCaseOfErrors;
 	}
 
+	public boolean hasSpreadsheetId() {
+		return spreadsheetId != null && spreadsheetId.trim().isEmpty() == false;
+	}
+
 	public String getSpreadsheetId() {
 		if (spreadsheetId == null || spreadsheetId.trim().isEmpty()) {
 			throw new IllegalStateException("spreadsheetId (or fileId) not set!");
@@ -297,11 +399,37 @@ public abstract class GoogleSheet {
 		return spreadsheetId;
 	}
 
+	private static final java.util.regex.Pattern URL_ID_PATH = java.util.regex.Pattern.compile("/d/([A-Za-z0-9_-]+)");
+	private static final java.util.regex.Pattern URL_ID_PARAM = java.util.regex.Pattern.compile("[?&]id=([A-Za-z0-9_-]+)");
+
+	/**
+	 * @param spreadsheetId the ID of the spreadsheet or its URL, e.g. https://docs.google.com/spreadsheets/d/&lt;ID&gt;/edit?gid=0
+	 * or https://drive.google.com/open?id=&lt;ID&gt;: the ID is taken from the URL
+	 */
 	public void setSpreadsheetId(String spreadsheetId) {
 		if (spreadsheetId == null || spreadsheetId.trim().isEmpty()) {
-			throw new IllegalArgumentException("spreadsheetId cannot be null or empty!");
+			throw new IllegalArgumentException("File ID is not set: set the ID of the spreadsheet or its URL");
 		}
-		this.spreadsheetId = spreadsheetId;
+		this.spreadsheetId = extractSpreadsheetId(spreadsheetId);
+	}
+
+	/**
+	 * @return the ID: a value with "/" or "?" is taken as URL and the ID extracted from it, every other value is the ID itself
+	 */
+	static String extractSpreadsheetId(String value) {
+		String v = value.trim();
+		if (v.contains("/") == false && v.contains("?") == false) {
+			return v;
+		}
+		java.util.regex.Matcher m = URL_ID_PATH.matcher(v);
+		if (m.find()) {
+			return m.group(1);
+		}
+		m = URL_ID_PARAM.matcher(v);
+		if (m.find()) {
+			return m.group(1);
+		}
+		throw new IllegalArgumentException("File ID: cannot find the ID in the URL: " + v + ". Expected a URL like https://docs.google.com/spreadsheets/d/<ID>/edit");
 	}
 
 	public boolean isUseApplicationClientID() {
@@ -316,8 +444,14 @@ public abstract class GoogleSheet {
 		return timeoutInSeconds;
 	}
 
+	/**
+	 * @param timeoutInSeconds connect and read timeout of every request, 0 means no timeout, null keeps the default (120 s)
+	 */
 	public void setTimeoutInSeconds(Integer timeoutInSeconds) {
 		if (timeoutInSeconds != null) {
+			if (timeoutInSeconds < 0) {
+				throw new IllegalArgumentException("Invalid timeout: " + timeoutInSeconds + " s. Use 0 for no timeout or a positive number of seconds");
+			}
 			this.timeoutInSeconds = timeoutInSeconds;
 		}
 	}
@@ -354,13 +488,16 @@ public abstract class GoogleSheet {
 				warn("Got error:" + ge.getMessage());
 				errorMessage = ge.getMessage();
 				if (ge instanceof NullPointerException) {
-					errorMessage = "NullPointerException: " + ge.getStackTrace();
+					errorMessage = ge.toString();
 				}
 				if (ge instanceof HttpResponseException) {
 					errorCode = ((HttpResponseException) ge).getStatusCode();
 				}
 				if (ExceptionUtil.canBeIgnored(ge) == false) {
 					error("Stop processing because of the error does not allow a retry.");
+					if (isNoAccessError(ge) && (request instanceof Sheets.Spreadsheets.Create) == false) {
+						throw new Exception(buildNoAccessMessage(ge), ge);
+					}
 					throw ge;
 				}
 				if (currentAttempt == (maxRetriesInCaseOfErrors - 1)) {
@@ -372,7 +509,7 @@ public abstract class GoogleSheet {
 						warn("Retry (attempt: " + (currentAttempt + 1) + " of " + maxRetriesInCaseOfErrors + ") request in " + waitTime + "ms");
 						Thread.sleep(waitTime);
 					} catch (InterruptedException ie) {}
-					int random = (int) Math.random() * 500;
+					int random = (int) (Math.random() * 500);
 					waitTime = (waitTime * 2) + random;
 				}
 			}
@@ -380,15 +517,11 @@ public abstract class GoogleSheet {
 		return response;
 	}
 
+	/**
+	 * @param locale language or language and country: "de", "de_DE" or "de-DE"
+	 */
 	protected Locale createLocale(String locale) {
-		int p = locale.indexOf('_');
-		String language = locale;
-		String country = "";
-		if (p > 0) {
-			language = locale.substring(0, p);
-			country = locale.substring(p);
-		}
-		return new Locale(language, country);
+		return Locale.forLanguageTag(locale.trim().replace('_', '-'));
 	}
 
 	public void setDefaultLocale(String localeStr) {

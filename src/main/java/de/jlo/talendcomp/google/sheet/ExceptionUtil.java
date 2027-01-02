@@ -27,8 +27,11 @@ public class ExceptionUtil {
 		new IgnorableError(403, "userRateLimitExceeded"),
 		new IgnorableError(403, "quotaExceeded"),
 		new IgnorableError(405, null),
+		new IgnorableError(429, null), // Sheets API v4: quota exceeded (RESOURCE_EXHAUSTED)
 		new IgnorableError(500, null),
-		new IgnorableError(503, null)
+		new IgnorableError(502, null),
+		new IgnorableError(503, null),
+		new IgnorableError(504, null)
 	};
 	
 	public static boolean canBeIgnored(Throwable e) {
@@ -38,15 +41,13 @@ public class ExceptionUtil {
 			GoogleJsonError gje = gre.getDetails();
 			if (gje != null) {
 				List<ErrorInfo> errors = gje.getErrors();
-				if (errors != null && errors.isEmpty() == false) {
-					ErrorInfo ei = errors.get(0);
-					for (IgnorableError error : listIgnorableErrors) {
-						if (error.code == gre.getStatusCode()) {
-							if (error.reason == null
-									|| error.reason.equals(ei.getReason())) {
-								ignore = true;
-								break;
-							}
+				// the Sheets API v4 often sends no error list, then only the status code counts
+				String reason = (errors != null && errors.isEmpty() == false) ? errors.get(0).getReason() : null;
+				for (IgnorableError error : listIgnorableErrors) {
+					if (error.code == gre.getStatusCode()) {
+						if (error.reason == null || error.reason.equals(reason)) {
+							ignore = true;
+							break;
 						}
 					}
 				}

@@ -17,19 +17,29 @@
     String mainConnName = null;
 	boolean dieOnError = "true".equals(ElementParameterParser.getValue(node, "__DIE_ON_ERROR__"));
 	boolean deleteAfterLastWrittenRow = "true".equals(ElementParameterParser.getValue(node, "__DELETE_ROWS_AFTER_LAST_WRITTEN_ROW__"));
-	boolean appendRows = "true".equals(ElementParameterParser.getValue(node, "__APPEND_ROWS__"));
+	boolean createNew = "true".equals(ElementParameterParser.getValue(node, "__CREATE_NEW_FILE__"));
+	// WRITE_MODE is hidden with a new document (always empty): then it is written from the start row on
+	String writeMode = ElementParameterParser.getValue(node, "__WRITE_MODE__");
+	boolean clearSheet = "CLEAR_AND_WRITE".equals(writeMode) && (createNew == false);
+	boolean appendRows = "APPEND".equals(writeMode) && (createNew == false);
 	List< ? extends IConnection> conns = NodeUtil.getIncomingConnections(node, IConnectionCategory.DATA);
     if (conns != null && conns.size() > 0) {
     	IConnection conn = conns.get(0);
        	mainConnName = conn.getName();
     }
     if (mainConnName != null) { %>
+	boolean <%=cid%>_written = false;
+	if (<%=cid%>.hasSpreadsheetId()) { // not if creating the document failed, keep its error message
 	try {
 <%  if (appendRows) { %>
 		<%=cid%>.executeAppend();
-<%  } else { %>
+<%  } else { 
+		if (clearSheet) { %>
+		<%=cid%>.clearSheet();
+<%		} %>
 		<%=cid%>.executeUpdate();
 <%  } %>
+		<%=cid%>_written = true;
 	} catch (Exception e) {
 		globalMap.put("<%=cid%>_ERROR_MESSAGE", "Execute write request failed: " + e.getMessage());
 <%		if (dieOnError) { %>
@@ -38,7 +48,9 @@
 			e.printStackTrace();
 <%		} %>	
 	}
+	}
 <%  if (deleteAfterLastWrittenRow && appendRows == false) { %>
+	if (<%=cid%>_written) { // otherwise the error message would be replaced
 	try {
 		<%=cid%>.executeDeleteRowsAfterLastWrittenRow();
 	} catch (Exception e) {
@@ -48,6 +60,7 @@
 <%		} else { %>
 			e.printStackTrace();
 <%		} %>	
+	}
 	}
 <%  } // if (deleteAfterLastWrittenRow) %>
 	globalMap.put("<%=cid%>_NB_LINE", nb_line_<%=cid%>);

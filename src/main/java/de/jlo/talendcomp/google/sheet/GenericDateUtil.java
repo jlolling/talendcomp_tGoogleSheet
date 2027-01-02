@@ -17,11 +17,16 @@ package de.jlo.talendcomp.google.sheet;
 
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Utility class to parse a String into a Date 
@@ -32,7 +37,12 @@ import java.util.Locale;
  */
 public class GenericDateUtil {
 	
+	// a time followed by Z, UTC, GMT, an offset like +01:00, +0100, +01 (optional with [Europe/Berlin]) or @Europe/Berlin
+	private static final Pattern TIME_ZONE_PATTERN = Pattern.compile(
+			"^(.*\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?: [AaPp][Mm])?)\\s?(Z|UTC|GMT|[+-]\\d{2}(?::?\\d{2})?|@[A-Za-z0-9_/+-]+)(?:\\[[^\\]]+\\])?$");
+	private static final Pattern FRACTION_PATTERN = Pattern.compile("(:\\d{2}\\.)(\\d+)");
 	private static ThreadLocal<DateParser> threadLocal = new ThreadLocal<DateParser>();
+	public static final long ZERO_TIME = -62170160400000l;
 	
     /**
      * parseDuration: returns the Date from the given text representation containing the time part as duration
@@ -40,6 +50,7 @@ public class GenericDateUtil {
      * 
      * @param source the formatted time as String
      * @return Date object representing the duration
+     * @throws ParseException if the available patterns are not sufficient to parse the source
      */
 	public static Date parseDuration(String source) throws ParseException {
 		return parseDuration(source, (String[]) null);
@@ -52,6 +63,7 @@ public class GenericDateUtil {
      * @param source the formatted time as String
      * @param suggestedPattern an array of suggested patterns
      * @return Date object representing the duration
+     * @throws ParseException if the available patterns are not sufficient to parse the source
      */
 	public static Date parseDuration(String source, String ...suggestedPattern) throws ParseException {
 		return getDateParser().parseDuration(source, suggestedPattern);
@@ -74,6 +86,7 @@ public class GenericDateUtil {
      * 
      * @param source the formatted date as String
      * @return Date object representing the Date
+     * @throws ParseException if the available patterns are not sufficient to parse the source
      */
 	public static Date parseDate(String source) throws ParseException {
 		return parseDate(source, (String[]) null);
@@ -87,6 +100,7 @@ public class GenericDateUtil {
      * @param source the formatted time as String
      * @param suggestedPattern an array of suggested patterns
      * @return Date object representing the Date
+     * @throws ParseException if the available patterns are not sufficient to parse the source
      */
 	public static Date parseDate(String source, String ...suggestedPattern) throws ParseException {
 		return getDateParser().parseDate(source, null, suggestedPattern);
@@ -100,12 +114,22 @@ public class GenericDateUtil {
      * @param source the formatted time as String
      * @param suggestedPattern an array of suggested patterns
      * @return Date object representing the Date
+     * @throws ParseException if the available patterns are not sufficient to parse the source
      */
 	public static Date parseDate(String source, Locale locale, String ...suggestedPattern) throws ParseException {
 		return getDateParser().parseDate(source, locale, suggestedPattern);
 	}
 
-	private static DateParser getDateParser() {
+	/**
+	 * Checks if the text ends with a time and a time zone
+	 * @param text date as text
+	 * @return true if there is a time zone
+	 */
+	public static boolean hasTimeZone(String text) {
+		return text != null && TIME_ZONE_PATTERN.matcher(text.trim()).matches();
+	}
+
+	public static DateParser getDateParser() {
 		DateParser p = threadLocal.get();
 		if (p == null) {
 			p = new DateParser();
@@ -114,16 +138,18 @@ public class GenericDateUtil {
 		return p;
 	}
 	
-	private static class DateParser {
+	public static class DateParser {
 		
 		private List<String> datePatternList = null;
 		private List<String> timePatternList = null;
+		private List<String> dateTimePatternList = null; // time part following a date
 		
 		private static final int SECONDS_PER_MINUTE = 60;
 		private static final int MINUTES_PER_HOUR = 60;
 		private static final int HOURS_PER_DAY = 24;
 		private static final int SECONDS_PER_DAY = (HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE);
 		private static final long DAY_MILLISECONDS = SECONDS_PER_DAY * 1000L;
+		private boolean lenient = false;
 		
 		DateParser() {
 			datePatternList = new ArrayList<String>();
@@ -144,6 +170,7 @@ public class GenericDateUtil {
 			datePatternList.add("dd. MMM yyyy");
 			datePatternList.add("MMMM dd'th' yyyy");
 			datePatternList.add("MMM dd'th' yyyy");
+			datePatternList.add("MMM dd, yyyy");
 			datePatternList.add("dd'th' MMMM yyyy");
 			datePatternList.add("dd'th' MMM yyyy");
 			datePatternList.add("'KW' w/yyyy");
@@ -169,40 +196,82 @@ public class GenericDateUtil {
 			timePatternList.add(" mm'm'ss's'");
 			timePatternList.add("'T'HH:mm:ss.SSSZ");
 			timePatternList.add("'T'HH:mm:ss.SSS");
+			timePatternList.add("'T'HH:mm:ss");
+			timePatternList.add(" hh:mm:ss aaa");
 			timePatternList.add(" HH:mm:ss.SSS");
 			timePatternList.add(" HH:mm:ss");
 			timePatternList.add(" mm:ss");
 			timePatternList.add(" HHmmss");
 			timePatternList.add(" mmss");
+			// after a date 12:30 means hours and minutes, only a duration can be minutes and seconds
+			dateTimePatternList = new ArrayList<String>(timePatternList);
+			dateTimePatternList.remove(" mm:ss");
+			dateTimePatternList.remove(" mmss");
+			dateTimePatternList.add("'T'HH:mm");
+			dateTimePatternList.add(" hh:mm aaa");
+			dateTimePatternList.add(" HH:mm");
+			dateTimePatternList.add(" HHmm");
 		}
 		
 		private Date parseDate(String text, Locale locale, String ... userPattern) throws ParseException {
 			if (text != null && text.trim().isEmpty() == false) {
 				Date dateValue = null;
+				// work on a copy, otherwise the pattern of one column would influence the other columns
+				List<String> patterns = new ArrayList<String>(datePatternList);
 				if (userPattern != null) {
 					for (int i = userPattern.length - 1; i >= 0; i--) {
-						if (datePatternList.contains(userPattern[i])) {
-							datePatternList.remove(userPattern[i]);
+						if (userPattern[i] != null) {
+							patterns.remove(userPattern[i]);
+							patterns.add(0, userPattern[i]);
 						}
-						datePatternList.add(0, userPattern[i]);
 					}
 				}
 				if (locale == null) {
 					locale = Locale.ENGLISH;
 				}
 				SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", locale);
-				for (String pattern : datePatternList) {
+				sdf.setLenient(lenient);
+				text = normalizeFraction(text.trim());
+				TimeZone timeZone = TimeZone.getDefault();
+				Matcher zoneMatcher = TIME_ZONE_PATTERN.matcher(text);
+				if (zoneMatcher.matches()) {
+					// a given pattern which reads the time zone itself needs the whole text
+					if (userPattern != null) {
+						for (String pattern : userPattern) {
+							if (pattern != null && pattern.replaceAll("'[^']*'", "").matches(".*[XZz].*")) {
+								sdf.applyPattern(pattern.trim());
+								try {
+									return sdf.parse(text);
+								} catch (ParseException e) {
+									// the pattern obviously does not work
+								}
+							}
+						}
+					}
+					// all other patterns get the text without the time zone
+					timeZone = getTimeZone(zoneMatcher.group(2));
+					text = zoneMatcher.group(1);
+					// a literal Z in the pattern is already consumed
+					patterns.replaceAll(p -> p.trim().endsWith("'Z'") ? p.trim().substring(0, p.trim().length() - 3) : p);
+				}
+				for (String pattern : patterns) {
 					if (pattern != null) {
 						sdf.applyPattern(pattern.trim());
+						sdf.setTimeZone(timeZone); // parsing can change the time zone
 						try {
 							dateValue = sdf.parse(text);
+							if (pattern.contains("yyyy") && isTwoDigitYear(dateValue, text)) {
+								// 25.12.24 does not mean the year 24, a following pattern with yy fits
+								continue;
+							}
 							// if we continue here the pattern fits
 							// now we know the date is correct, lets try the time part:
-							if (text.length() - pattern.length() >= 6) {
+							if (text.length() - pattern.length() >= 5) {
 								// there is more in the text than only the date
-								for (String timepattern : timePatternList) {
+								for (String timepattern : dateTimePatternList) {
 									String dateTimePattern = pattern + timepattern;
 									sdf.applyPattern(dateTimePattern);
+									sdf.setTimeZone(timeZone);
 									try {
 										dateValue = sdf.parse(text);
 										// we got it
@@ -224,6 +293,29 @@ public class GenericDateUtil {
 			} else {
 				return null;
 			}
+		}
+
+		/**
+		 * SimpleDateFormat reads the fraction as number of milliseconds: .5 would be 5 ms
+		 */
+		private String normalizeFraction(String text) {
+			return FRACTION_PATTERN.matcher(text).replaceAll(m -> m.group(1) + (m.group(2) + "00").substring(0, 3));
+		}
+
+		private TimeZone getTimeZone(String zone) throws ParseException {
+			try {
+				return TimeZone.getTimeZone(ZoneId.of(zone.startsWith("@") ? zone.substring(1) : zone));
+			} catch (DateTimeException e) {
+				throw new ParseException("Invalid time zone: " + zone, 0);
+			}
+		}
+
+		private boolean isTwoDigitYear(Date date, String text) {
+			Calendar cal = Calendar.getInstance();
+			cal.setTime(date);
+			int year = cal.get(Calendar.YEAR);
+			// 0001-01-01 is a valid date
+			return year < 100 && text.contains(String.format("%04d", year)) == false;
 		}
 
 		private Date parseDuration(String text, String ... userPattern) throws ParseException {
@@ -264,12 +356,20 @@ public class GenericDateUtil {
 		        int millisecondsInDay = (int) ((timeInExcel - wholeDays) * DAY_MILLISECONDS + 0.5);
 		        Calendar cal = Calendar.getInstance(getUTCTimeZone());
 		        cal.setTimeInMillis(0);
-		        cal.set(Calendar.DAY_OF_YEAR, wholeDays + 1);
+//		        cal.set(Calendar.DAY_OF_YEAR, wholeDays + 1);
 		        cal.set(Calendar.MILLISECOND, millisecondsInDay);
 		        return cal.getTimeInMillis();
 			} else {
 				return null;
 			}
+		}
+
+		public boolean isLenient() {
+			return lenient;
+		}
+
+		public void setLenient(boolean lenient) {
+			this.lenient = lenient;
 		}
 
 	}
@@ -281,6 +381,35 @@ public class GenericDateUtil {
     		utcTimeZone = java.util.TimeZone.getTimeZone("UTC");
     	}
     	return utcTimeZone;
+    }
+    
+    /**
+     * Checks if the date is pointing to first date of our era.
+     * @param date the date to check
+     * @return true if it is a zero date
+     */
+    public static boolean isZeroDate(Date date) {
+    	if (date != null) {
+    		Calendar cal = Calendar.getInstance(getUTCTimeZone());
+    		cal.setTime(date);
+    		cal.setLenient(false);
+        	cal.set(java.util.Calendar.MINUTE, 0);
+        	cal.set(java.util.Calendar.SECOND, 0);
+        	cal.set(java.util.Calendar.MILLISECOND, 0);
+        	cal.set(java.util.Calendar.HOUR_OF_DAY, 0);
+    		int year = cal.get(Calendar.YEAR);
+    		int month = cal.get(Calendar.MONTH);
+    		int day = cal.get(Calendar.DAY_OF_MONTH);
+    		int era = cal.get(Calendar.ERA);
+    		if (year == 2 && month == 10 && era == 0) {
+    			if (day == 29 || day == 30) {
+        			return true;
+    			}
+    		}
+    		return false;
+    	} else {
+    		return false;
+    	}
     }
 
 }

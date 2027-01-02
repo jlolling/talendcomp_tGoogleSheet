@@ -20,25 +20,29 @@
     String cid = node.getUniqueName();
     // Authentication
 	String applicationName = ElementParameterParser.getValue(node, "__APPLICATION_NAME__");
-	boolean useServiceAccount = "SERVICE_ACCOUNT".equals(ElementParameterParser.getValue(node, "__AUTHENTICATION_METHOD__"));
-	String accountEmail = ElementParameterParser.getValue(node, "__SERVICE_ACCOUNT_EMAIL__");
-	String keyFile = ElementParameterParser.getValue(node, "__KEY_FILE__");
 	String clientSecretFile = ElementParameterParser.getValue(node, "__CLIENT_SECRET_FILE__");
+	if (clientSecretFile == null || clientSecretFile.trim().isEmpty()) {
+		clientSecretFile = "null"; // fails at runtime with a clear message instead of a compile error
+	}
 	String userEmail = ElementParameterParser.getValue(node, "__USER_ACCOUNT_EMAIL__");
+	String timeout = ElementParameterParser.getValue(node, "__TIMEOUT_IN_SEC__");
 	String maxAttempts = ElementParameterParser.getValue(node, "__MAX_ATTEMPTS__");
 	if (maxAttempts == null || maxAttempts.trim().isEmpty()) {
 		maxAttempts = "3";
 	}
 	// Sheet
     String fileId = ElementParameterParser.getValue(node, "__FILE_ID__");
+    if (fileId == null || fileId.trim().isEmpty()) {
+    	fileId = "null"; // fails at runtime with a clear message instead of a compile error
+    }
 	String sheetName = ElementParameterParser.getValue(node, "__SHEET_NAME__");
 	String startRowIndex = ElementParameterParser.getValue(node, "__START_ROW_INDEX__");
-	if (startRowIndex == null && startRowIndex.trim().isEmpty()) {
+	if (startRowIndex == null || startRowIndex.trim().isEmpty()) {
 		startRowIndex = "null";
 	}
 	String startColumnIndex = ElementParameterParser.getValue(node, "__START_COLUMN_INDEX__");
-	if (startColumnIndex == null && startColumnIndex.trim().isEmpty()) {
-		startColumnIndex = "null";
+	if (startColumnIndex == null || startColumnIndex.trim().isEmpty()) {
+		startColumnIndex = "(String) null";
 	}
     String limit = ElementParameterParser.getValue(node, "__LIMIT__");
     if (limit == null || limit.trim().isEmpty()) {
@@ -51,8 +55,9 @@
     boolean useIndividualColumnPositions = "true".equals(ElementParameterParser.getValue(node, "__CONFIG_COLUMN_POS__"));
     boolean configColumnByHeader = useIndividualColumnPositions && "true".equals(ElementParameterParser.getValue(node, "__CONFIG_COLUMN_POS_BY_HEADER__"));
     String endColumnIndex = ElementParameterParser.getValue(node, "__END_COLUMN_INDEX__");
-    if (endColumnIndex == null || endColumnIndex.trim().isEmpty()) {
-    	endColumnIndex = "null";
+    if (configColumnByHeader == false || endColumnIndex == null || endColumnIndex.trim().isEmpty()) {
+    	// only used with header names
+    	endColumnIndex = "(String) null";
     }
 	@SuppressWarnings("unchecked")
 	List<Map<String, String>> fieldConfigList = (List<Map<String,String>>) ElementParameterParser.getObjectValue(node, "__FIELD_CONFIG__");
@@ -70,7 +75,8 @@
 			if (columnIndexName != null && columnIndexName.trim().isEmpty() == false) {
 				columnIndexMap.put(columnIndex, columnIndexName);
 			} else {
-				columnIndexMap.put(columnIndex, String.valueOf(columnIndex));
+				// the position in the schema, column numbers start with 1 (1 = A)
+				columnIndexMap.put(columnIndex, String.valueOf(columnIndex + 1));
 			}
 			String columnHeader = fd.get("COLUMN_HEADER_NAME");
 			if (configColumnByHeader) {
@@ -112,22 +118,18 @@
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
-        <%=cid%>.setUseServiceAccount(<%=useServiceAccount%>);
-<%	if (useServiceAccount) { %>
-        <%=cid%>.setUseApplicationClientID(false);
-        // setup credentials with service account
-		<%=cid%>.setAccountEmail(<%=accountEmail%>);
-		<%=cid%>.setKeyFile(<%=keyFile%>);
-<%	} else { %>
-        // setup with Client ID for native application
-        <%=cid%>.setUseApplicationClientID(true);
-		<%=cid%>.setAccountEmail(<%=userEmail%>);
-		<%=cid%>.setClientSecretFile(<%=clientSecretFile%>);
-<%	} %> 
+        // service account key or OAuth client (Desktop app), the kind is detected from the content of the file
+		<%=cid%>.setCredentialFile(<%=clientSecretFile%>);
+<%	if (userEmail != null && userEmail.trim().isEmpty() == false) { %>
+		<%=cid%>.setAccountEmail(<%=userEmail%>); // name of the stored OAuth token
+<%	} %>
 <%	if (applicationName != null && applicationName.trim().isEmpty() == false) { %>
 		<%=cid%>.setApplicationName(<%=applicationName%>);
 <%	} %>
 	<%=cid%>.setMaxRetriesInCaseOfErrors(<%=maxAttempts%>);
+<%	if (timeout != null && timeout.trim().isEmpty() == false) { %>
+	<%=cid%>.setTimeoutInSeconds(<%=timeout%>);
+<%	} %>
 		try {
 		    // initialize client with private key
 			<%=cid%>.initializeClient();
@@ -146,10 +148,12 @@
 	globalMap.put("<%=cid%>_FILE_ID", <%=cid%>.getSpreadsheetId());
 	<%=cid%>.setSheetName(<%=sheetName%>);
 	<%=cid%>.setLimit(<%=limit%>);
-<%	if (configColumnByHeader) { %>
-	<%=cid%>.setStartRowIndex((<%=startRowIndex%>) - 1);
-<%  } else { %>
+<%	if (defaultLocale != null && defaultLocale.trim().isEmpty() == false) { %>
+	<%=cid%>.setDefaultLocale(<%=defaultLocale%>);
+<%	} %>
+	// with header names the start row is the header row
 	<%=cid%>.setStartRowIndex(<%=startRowIndex%>);
+<%	if (useIndividualColumnPositions == false) { %>
 	<%=cid%>.setStartColumnName(<%=startColumnIndex%>);
 <%  } %>
 	<%=cid%>.setFindColumnByHeader(<%=configColumnByHeader%>, <%=endColumnIndex%>);
@@ -185,7 +189,7 @@
 		public void fill(<%=conn.getName()%>Struct out, int rowNum) throws Exception {
 <%		for (int columnIndex = 0; columnIndex < listColumns.size(); columnIndex++) {
 			IMetadataColumn column = listColumns.get(columnIndex);
-			boolean trim = "true".equals(trimMap.get(columnIndex));
+			boolean trim = "true".equals(trimMap.get(column.getLabel()));
 			boolean useLast = useLastMap.get(columnIndex);
 			String type = column.getTalendType();
 			if ("id_String".equals(type)) { %>
@@ -318,7 +322,6 @@
 	}
 	while (<%=cid%>.next()) {
     	globalMap.put("<%=cid%>_CURRENT_ROW_INDEX", <%=cid%>.getCurrentRowIndex());
-       	nb_line_<%=cid%>++;
 <%  	if (stopAtEmptyRow || skipEmptyRows) { %>
 		if (<%=cid%>_helper.hasCurrentRowValues() == false) {
 <%      	if (stopAtEmptyRow) { %>
@@ -332,6 +335,7 @@
 <%      	} %> 
 		}
 <%		} // if (stopAtEmptyRow || skipEmptyRows) %>
+       	nb_line_<%=cid%>++; // only delivered rows count
     	<%=conn.getName()%> = new <%=conn.getName()%>Struct(); // to avoid cell value reusing in errors
     	try {
 		<%=cid%>_helper.fill(<%=conn.getName()%>, <%=cid%>.getCurrentRowIndex());
